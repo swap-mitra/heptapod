@@ -6,6 +6,8 @@ __pycache__/
 *.db
 specs/
 AGENTS.md
+# Heptapod Gym spec (markdown + PDF export): local only, like specs/
+/Heptapod Gym RL Environment Spec.*
 # Design-process artifacts (impeccable): local only, like specs/
 PRODUCT.md
 DESIGN.md
