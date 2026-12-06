@@ -1,4 +1,7 @@
+import json
 import threading
+import urllib.error
+import urllib.request
 import time
 from contextlib import contextmanager
 
@@ -23,3 +26,13 @@ def serve(app):
     finally:
         server.should_exit = True
         thread.join(timeout=10)
+
+
+def get_json(url: str) -> tuple[int, object]:
+    """GET a URL with no credentials; return (status, parsed JSON body or None)."""
+    request = urllib.request.Request(url, headers={"Accept": "application/json"})
+    try:
+        with urllib.request.urlopen(request, timeout=10) as response:
+            return response.status, json.load(response)
+    except urllib.error.HTTPError as exc:
+        return exc.code, None

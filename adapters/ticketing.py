@@ -11,8 +11,9 @@ Operations, chosen with the `operation` argument:
 A ticket is `{ticket_no, cust_ref, summary, part_ref, state, assigned_to, opened_at}`.
 `cust_ref` is a CRM customer id; `part_ref` is an inventory part number; `state` is one of
 open, in_progress, closed. Every value reaches SQL as a bound parameter, never as SQL text.
-The backend rate limits with HTTP 429; this adapter waits and retries a few times before
-returning the failure. Failures come back as `AdapterResult(success=False)`, never raised.
+The backend rate limits with HTTP 429; this adapter waits and retries (3 attempts in all)
+before returning the failure. `retry_attempts` in `adapters.toml` overrides that; 1 returns
+every 429 to the agent, which RL environments use to make the fault visible. Failures come back as `AdapterResult(success=False)`, never raised.
 """
 
 import json
@@ -22,7 +23,7 @@ import urllib.request
 from typing import Any
 
 from core.adapter import AdapterResult
-from core.auth import Credentials
+from core.auth import ConfigError, Credentials
 
 COLUMNS = "ticket_no, cust_ref, summary, part_ref, state, assigned_to, opened_at"
 SQL = {
@@ -75,8 +76,11 @@ class TicketingAdapter:
         "additionalProperties": False,
     }
 
-    def __init__(self, base_url: str):
+    def __init__(self, base_url: str, retry_attempts: int = ATTEMPTS):
+        if retry_attempts < 1:
+            raise ConfigError(f"ticketing retry_attempts must be at least 1, got {retry_attempts}")
         self.base_url = base_url.rstrip("/")
+        self.retry_attempts = retry_attempts
         self.auth_config = {"type": "basic", "username_ref": "TICKETING_USER", "password_ref": "TICKETING_PASSWORD"}
 
     def execute(self, input: dict[str, Any], credentials: Credentials) -> AdapterResult:
@@ -109,12 +113,12 @@ class TicketingAdapter:
             method="POST",
             headers={**credentials, "Content-Type": "application/json", "Accept": "application/json"},
         )
-        for attempt in range(1, ATTEMPTS + 1):
+        for attempt in range(1, self.retry_attempts + 1):
             try:
                 with urllib.request.urlopen(request, timeout=TIMEOUT_S) as response:
                     return json.load(response)["rows"]
             except urllib.error.HTTPError as exc:
-                if exc.code != 429 or attempt == ATTEMPTS:
+                if exc.code != 429 or attempt == self.retry_attempts:
                     raise
                 time.sleep(_retry_after(exc))
         raise AssertionError("unreachable")

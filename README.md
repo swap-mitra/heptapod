@@ -191,7 +191,7 @@ A customer is `{id, name, email, phone, open_ticket_ids}`.
 Support tickets in SQLite, reached over HTTP by posting one SQL statement with bound parameters. Served on port `8002`.
 
 - **Auth:** HTTP basic from `TICKETING_USER` and `TICKETING_PASSWORD`.
-- **Quirk:** every Nth query is rejected with HTTP 429 and a `Retry-After` header. The adapter waits and retries up to three times before returning the failure.
+- **Quirk:** every Nth query is rejected with HTTP 429 and a `Retry-After` header. The adapter makes up to three attempts in all, waiting for `Retry-After` between them, before returning the failure. Set `retry_attempts = 1` in its `adapters.toml` table to return every 429 to the agent instead.
 - **Safety:** every value reaches SQL as a bound parameter, never as SQL text. The database rejects invalid states through a `CHECK` constraint.
 
 | Operation | Arguments | Returns |
@@ -363,6 +363,25 @@ The integration test runs the full demo task against the three Docker mocks, wit
 
 GitHub Actions runs on every push and pull request: it installs the package on Python 3.12, starts the three mocks with `docker compose up --wait`, and runs the full test suite, including the integration test.
 
+### Mock hooks for test and RL harnesses
+
+Each mock's `create_app` takes optional arguments for harnesses that need a fresh, known world per run, such as an RL environment. Leaving them out gives the default behaviour described above.
+
+| Argument | Mocks | Effect |
+| --- | --- | --- |
+| `seed` | all three | Replaces the built-in data. Same shape as the module's `SEED`: a list of customers, a list of ticket rows keyed by column, or a dict of parts by part number. |
+| `gym=True` | all three | Adds `GET /_gym/state`, which returns the mock's full state as JSON without credentials (and, on ticketing, without counting toward the rate limit). Never enable it on a mock reachable by anyone else. |
+| `rate_limit_every` | ticketing | Same as `TICKETING_RATE_LIMIT_EVERY`. |
+| `token_ttl` | inventory | Same as `INVENTORY_TOKEN_TTL`. |
+
+```python
+from mocks.crm_service.app import create_app
+
+app = create_app("test-key", seed=[{"id": "C-1", "name": "Sam Okafor", "email": None, "phone": None, "open_ticket_ids": []}], gym=True)
+```
+
+Token expiry and pagination are handled by the auth layer and the CRM adapter, so an agent never sees them, whatever these arguments are set to.
+
 ### Repository layout
 
 ```
@@ -390,7 +409,7 @@ docker-compose.yml mock backends for local runs and CI
 
 ## Project status
 
-Version 0.1.0, the first release. All three backends, all three auth schemes, both LLM providers, and the full cross-system demo task work end to end, and an integration test runs the full demo task in CI with a scripted model. A 52-second demo video is on the [landing page](https://swap-mitra.github.io/heptapod/#demo). Next: proving extensibility by adding a fourth backend in an unrelated domain, timed, with nothing in `core/`, `agent/`, or the existing adapters changed.
+Version 0.1.0, the first release. All three backends, all three auth schemes, both LLM providers, and the full cross-system demo task work end to end, and an integration test runs the full demo task in CI with a scripted model. A 52-second demo video is on the [landing page](https://swap-mitra.github.io/heptapod/#demo). Since 0.1.0 (unreleased): seed and state hooks on the mocks and a `retry_attempts` setting on the ticketing adapter, for test and RL harnesses. Next: proving extensibility by adding a fourth backend in an unrelated domain, timed, with nothing in `core/`, `agent/`, or the existing adapters changed.
 
 ## About the name
 

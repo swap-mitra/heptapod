@@ -9,8 +9,12 @@ Operations (SOAP body element -> response element `<Op>Response`):
 - GetPart(partNumber): the part's fields plus `totalOnHand`.
 - GetStock(partNumber): `partNumber` plus one `location` per warehouse holding it.
 - AdjustStock(partNumber, warehouseCode, delta): `partNumber` plus the updated `location`.
-Errors are SOAP Faults with HTTP 500, per SOAP 1.1; a missing or expired token is HTTP 401."""
+Errors are SOAP Faults with HTTP 500, per SOAP 1.1; a missing or expired token is HTTP 401.
 
+Gym hooks (HLD: Gym Hooks): `create_app(seed=...)` replaces the default parts, and
+`create_app(gym=True)` adds `GET /_gym/state` returning every part, outside OAuth2."""
+
+import copy
 import os
 import secrets
 import time
@@ -24,12 +28,12 @@ SOAP_NS = "http://schemas.xmlsoap.org/soap/envelope/"
 NS = "urn:heptapod:inventory"
 
 SEED = {
-    "BP-310": {"description": "Bilge pump, 12V, 3000 GPH", "unitPriceUsd": "189.00", "locations": [("RTM-01", "A-04-2", 3)]},
-    "CB-075": {"description": "Conveyor belt, 750 mm, rubber", "unitPriceUsd": "412.50", "locations": [("RTM-01", "C-11-1", 12), ("SGP-03", "B-02-4", 8)]},
-    "FL-120": {"description": "Hydraulic filter cartridge", "unitPriceUsd": "23.75", "locations": [("CHI-02", "D-01-1", 40), ("RTM-01", "D-07-3", 25)]},
-    "HX-220": {"description": "Plate heat exchanger, 22 plates", "unitPriceUsd": "1340.00", "locations": [("SGP-03", "E-05-2", 6)]},
-    "IV-550": {"description": "Inverter, 5.5 kW", "unitPriceUsd": "865.00", "locations": [("CHI-02", "F-03-1", 2), ("RTM-01", "F-09-2", 1)]},
-    "SN-018": {"description": "Inductive proximity sensor, M18", "unitPriceUsd": "54.20", "locations": [("CHI-02", "G-02-3", 0), ("SGP-03", "G-06-1", 4)]},
+    "BP-310": {"description": "Bilge pump, 12V, 3000 GPH", "unitPriceUsd": "189.00", "locations": [{"warehouseCode": "RTM-01", "binLocation": "A-04-2", "quantityOnHand": 3}]},
+    "CB-075": {"description": "Conveyor belt, 750 mm, rubber", "unitPriceUsd": "412.50", "locations": [{"warehouseCode": "RTM-01", "binLocation": "C-11-1", "quantityOnHand": 12}, {"warehouseCode": "SGP-03", "binLocation": "B-02-4", "quantityOnHand": 8}]},
+    "FL-120": {"description": "Hydraulic filter cartridge", "unitPriceUsd": "23.75", "locations": [{"warehouseCode": "CHI-02", "binLocation": "D-01-1", "quantityOnHand": 40}, {"warehouseCode": "RTM-01", "binLocation": "D-07-3", "quantityOnHand": 25}]},
+    "HX-220": {"description": "Plate heat exchanger, 22 plates", "unitPriceUsd": "1340.00", "locations": [{"warehouseCode": "SGP-03", "binLocation": "E-05-2", "quantityOnHand": 6}]},
+    "IV-550": {"description": "Inverter, 5.5 kW", "unitPriceUsd": "865.00", "locations": [{"warehouseCode": "CHI-02", "binLocation": "F-03-1", "quantityOnHand": 2}, {"warehouseCode": "RTM-01", "binLocation": "F-09-2", "quantityOnHand": 1}]},
+    "SN-018": {"description": "Inductive proximity sensor, M18", "unitPriceUsd": "54.20", "locations": [{"warehouseCode": "CHI-02", "binLocation": "G-02-3", "quantityOnHand": 0}, {"warehouseCode": "SGP-03", "binLocation": "G-06-1", "quantityOnHand": 4}]},
 }
 
 
@@ -140,16 +144,20 @@ def _parse_call(body: bytes) -> tuple[str, dict]:
     return operation, {child.tag.removeprefix(f"{{{NS}}}"): (child.text or "").strip() for child in call}
 
 
-def create_app(client_id: str | None = None, client_secret: str | None = None, token_ttl: int | None = None) -> FastAPI:
-    """Fresh app with its own copy of the seed data. Unset arguments come from
-    INVENTORY_CLIENT_ID, INVENTORY_CLIENT_SECRET and INVENTORY_TOKEN_TTL (default 60s)."""
+def create_app(
+    client_id: str | None = None,
+    client_secret: str | None = None,
+    token_ttl: int | None = None,
+    seed: dict[str, dict] | None = None,
+    gym: bool = False,
+) -> FastAPI:
+    """Fresh app with its own copy of the parts (`seed`, else `SEED`; same shape). Unset
+    credentials and TTL come from INVENTORY_CLIENT_ID, INVENTORY_CLIENT_SECRET and
+    INVENTORY_TOKEN_TTL (default 60s). `gym=True` mounts `GET /_gym/state` for an RL verifier."""
     client_id = client_id or os.environ["INVENTORY_CLIENT_ID"]
     client_secret = client_secret or os.environ["INVENTORY_CLIENT_SECRET"]
     token_ttl = token_ttl or int(os.environ.get("INVENTORY_TOKEN_TTL", "60"))
-    parts = {
-        number: {**part, "locations": [{"warehouseCode": w, "binLocation": b, "quantityOnHand": q} for w, b, q in part["locations"]]}
-        for number, part in SEED.items()
-    }
+    parts = copy.deepcopy(SEED if seed is None else seed)
     tokens: dict[str, float] = {}  # access token -> monotonic expiry
 
     app = FastAPI(title="Inventory mock")
@@ -184,5 +192,11 @@ def create_app(client_id: str | None = None, client_secret: str | None = None, t
             return _envelope(OPERATIONS[operation](parts, args))
         except Fault as fault:
             return _fault(fault)
+
+    if gym:
+
+        @app.get("/_gym/state")
+        def gym_state():
+            return {"parts": parts}
 
     return app

@@ -3,7 +3,7 @@ import pytest
 from adapters.crm import CrmAdapter
 from core.auth import resolve
 from mocks.crm_service.app import SEED, create_app
-from tests.conftest import serve
+from tests.conftest import get_json, serve
 
 KEY = "test-crm-key"
 
@@ -76,3 +76,28 @@ def test_invalid_input_is_structured_error(crm, input, match):
 def test_unreachable_backend_is_structured_error():
     result = CrmAdapter(base_url="http://127.0.0.1:9").execute({"operation": "list_customers"}, {})
     assert not result.success and "request failed" in result.error
+
+
+def test_injected_seed_replaces_default_data(monkeypatch):
+    monkeypatch.setenv("CRM_API_KEY", KEY)
+    seed = [{"id": "C-2001", "name": "Sam Okafor", "email": "sam@okafor.example", "phone": "+1-555-0201", "open_ticket_ids": []}]
+    with serve(create_app(KEY, seed=seed)) as url:
+        adapter = CrmAdapter(base_url=url)
+        result = adapter.execute({"operation": "list_customers"}, resolve(adapter.auth_config))
+    assert result.data["customers"] == seed
+
+
+def test_gym_state_is_not_served_by_default(crm):
+    adapter, _ = crm
+    assert get_json(adapter.base_url + "/_gym/state")[0] == 404
+
+
+def test_gym_state_shows_writes_without_credentials(monkeypatch):
+    monkeypatch.setenv("CRM_API_KEY", KEY)
+    with serve(create_app(KEY, gym=True)) as url:
+        adapter = CrmAdapter(base_url=url)
+        adapter.execute({"operation": "update_customer", "customer_id": "C-1002", "phone": "+1-555-0199"}, resolve(adapter.auth_config))
+        status, state = get_json(url + "/_gym/state")
+    assert status == 200
+    assert [c["id"] for c in state["customers"]] == [c["id"] for c in SEED]
+    assert next(c for c in state["customers"] if c["id"] == "C-1002")["phone"] == "+1-555-0199"

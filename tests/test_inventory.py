@@ -6,7 +6,7 @@ from fastapi import FastAPI, Response
 from adapters.inventory import InventoryAdapter
 from core import auth
 from mocks.inventory_service.app import create_app
-from tests.conftest import serve
+from tests.conftest import get_json, serve
 
 CLIENT_ID, SECRET = "agent", "test-secret"
 
@@ -119,3 +119,24 @@ def test_invalid_input_is_structured_error(inventory, input, match):
     adapter, _ = inventory()
     result = adapter.execute(input, {})
     assert not result.success and match in result.error
+
+
+def test_injected_seed_replaces_default_parts(inventory):
+    seed = {"GB-100": {"description": "Gearbox, 3:1", "unitPriceUsd": "250.00", "locations": [{"warehouseCode": "LIS-04", "binLocation": "A-01-1", "quantityOnHand": 7}]}}
+    with serve(create_app(CLIENT_ID, SECRET, 3600, seed=seed)) as url:
+        result = call(InventoryAdapter(base_url=url), operation="list_parts")
+    assert [p["partNumber"] for p in result.data["parts"]] == ["GB-100"]
+
+
+def test_gym_state_is_not_served_by_default(inventory):
+    adapter, _ = inventory()
+    assert get_json(adapter.base_url + "/_gym/state")[0] == 404
+
+
+def test_gym_state_shows_writes_without_a_token(inventory):
+    with serve(create_app(CLIENT_ID, SECRET, 3600, gym=True)) as url:
+        call(InventoryAdapter(base_url=url), operation="adjust_stock", partNumber="CB-075", warehouseCode="RTM-01", delta=-2)
+        status, state = get_json(url + "/_gym/state")
+    assert status == 200
+    assert state["parts"]["CB-075"]["locations"][0] == {"warehouseCode": "RTM-01", "binLocation": "C-11-1", "quantityOnHand": 10}
+    assert set(state["parts"]) == {"BP-310", "CB-075", "FL-120", "HX-220", "IV-550", "SN-018"}

@@ -1,13 +1,16 @@
 """CRM mock (REST + JSON): customer records, contact info, and references to each customer's
 open support tickets. Headline quirk: list results are cursor-paginated with a small page
-size (HLD: Mock Backends). All data is synthetic."""
+size (HLD: Mock Backends). All data is synthetic.
+
+Gym hooks (HLD: Gym Hooks): `create_app(seed=...)` replaces the default customers, and
+`create_app(gym=True)` adds an unauthenticated `GET /_gym/state` returning every customer."""
 
 import base64
 import copy
 import os
 import secrets
 
-from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException
 from pydantic import BaseModel
 
 PAGE_SIZE = 2
@@ -47,23 +50,26 @@ def _decode_cursor(cursor: str) -> int:
         raise HTTPException(400, "invalid cursor")
 
 
-def create_app(api_key: str | None = None) -> FastAPI:
-    """Fresh app with its own copy of the seed data. Reads CRM_API_KEY when no key is given."""
+def create_app(api_key: str | None = None, seed: list[dict] | None = None, gym: bool = False) -> FastAPI:
+    """Fresh app with its own copy of the seed data (`seed`, else `SEED`). Reads CRM_API_KEY when
+    no key is given. `gym=True` mounts `GET /_gym/state` for an RL verifier."""
     api_key = api_key or os.environ["CRM_API_KEY"]
-    customers = {c["id"]: c for c in copy.deepcopy(SEED)}
+    customers = {c["id"]: c for c in copy.deepcopy(SEED if seed is None else seed)}
 
     def require_key(x_api_key: str | None = Header(default=None)):
         if x_api_key is None or not secrets.compare_digest(x_api_key, api_key):
             raise HTTPException(401, "invalid or missing X-API-Key")
 
-    app = FastAPI(title="CRM mock", dependencies=[Depends(require_key)])
+    app = FastAPI(title="CRM mock")
+    # The key guards the backend's own API only; /_gym/state is for the verifier, not the agent.
+    api = APIRouter(dependencies=[Depends(require_key)])
 
     def lookup(customer_id: str) -> dict:
         if customer_id not in customers:
             raise HTTPException(404, f"customer {customer_id} not found")
         return customers[customer_id]
 
-    @app.get("/customers")
+    @api.get("/customers")
     def list_customers(cursor: str | None = None):
         start = _decode_cursor(cursor) if cursor else 0
         ids = sorted(customers)
@@ -73,20 +79,27 @@ def create_app(api_key: str | None = None) -> FastAPI:
             "next_cursor": _encode_cursor(end) if end < len(ids) else None,
         }
 
-    @app.get("/customers/{customer_id}")
+    @api.get("/customers/{customer_id}")
     def get_customer(customer_id: str):
         return lookup(customer_id)
 
-    @app.post("/customers", status_code=201)
+    @api.post("/customers", status_code=201)
     def create_customer(body: NewCustomer):
         customer_id = f"C-{1001 + len(customers)}"
         customers[customer_id] = {"id": customer_id, **body.model_dump(), "open_ticket_ids": []}
         return customers[customer_id]
 
-    @app.patch("/customers/{customer_id}")
+    @api.patch("/customers/{customer_id}")
     def update_customer(customer_id: str, body: ContactUpdate):
         customer = lookup(customer_id)
         customer.update(body.model_dump(exclude_unset=True))
         return customer
+
+    app.include_router(api)
+    if gym:
+
+        @app.get("/_gym/state")
+        def gym_state():
+            return {"customers": [customers[i] for i in sorted(customers)]}
 
     return app

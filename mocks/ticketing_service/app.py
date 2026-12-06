@@ -2,7 +2,11 @@
 SQL statement with bound parameters. Headline quirk: every Nth query is rate limited with
 HTTP 429 and a Retry-After header, on a fixed schedule so tests are reproducible
 (HLD: Mock Backends). Column names follow this system's own conventions (`cust_ref`,
-`part_ref`, `state`), not the CRM's. All data is synthetic."""
+`part_ref`, `state`), not the CRM's. All data is synthetic.
+
+Gym hooks (HLD: Gym Hooks): `create_app(seed=...)` replaces the default rows, and
+`create_app(gym=True)` adds `GET /_gym/state` returning every ticket, outside basic auth and
+the rate limit."""
 
 import os
 import secrets
@@ -24,13 +28,18 @@ CREATE TABLE tickets (
     assigned_to TEXT,
     opened_at   TEXT NOT NULL
 );
-INSERT INTO tickets VALUES
-    ('T-8999', 'C-1002', 'Invoice copy requested',          NULL,     'closed',      'm.haas', '2026-08-30'),
-    ('T-9001', 'C-1001', 'Bilge pump cycling continuously', 'BP-310', 'open',        NULL,     '2026-09-12'),
-    ('T-9002', 'C-1003', 'Conveyor belt slipping',          'CB-075', 'open',        'r.ito',  '2026-09-18'),
-    ('T-9003', 'C-1005', 'Inverter fault code E42',         'IV-550', 'in_progress', 'm.haas', '2026-09-20'),
-    ('T-9004', 'C-1003', 'Replacement sensor arrived bent', 'SN-018', 'open',        NULL,     '2026-09-25');
 """
+COLUMNS = ("ticket_no", "cust_ref", "summary", "part_ref", "state", "assigned_to", "opened_at")
+SEED = [
+    dict(zip(COLUMNS, row))
+    for row in [
+        ("T-8999", "C-1002", "Invoice copy requested", None, "closed", "m.haas", "2026-08-30"),
+        ("T-9001", "C-1001", "Bilge pump cycling continuously", "BP-310", "open", None, "2026-09-12"),
+        ("T-9002", "C-1003", "Conveyor belt slipping", "CB-075", "open", "r.ito", "2026-09-18"),
+        ("T-9003", "C-1005", "Inverter fault code E42", "IV-550", "in_progress", "m.haas", "2026-09-20"),
+        ("T-9004", "C-1003", "Replacement sensor arrived bent", "SN-018", "open", None, "2026-09-25"),
+    ]
+]
 
 
 class Query(BaseModel):
@@ -38,9 +47,17 @@ class Query(BaseModel):
     params: list[Any] = []
 
 
-def create_app(username: str | None = None, password: str | None = None, rate_limit_every: int | None = None) -> FastAPI:
-    """Fresh app with its own seeded in-memory database. Unset arguments come from
-    TICKETING_USER, TICKETING_PASSWORD and TICKETING_RATE_LIMIT_EVERY (default 5)."""
+def create_app(
+    username: str | None = None,
+    password: str | None = None,
+    rate_limit_every: int | None = None,
+    seed: list[dict] | None = None,
+    gym: bool = False,
+) -> FastAPI:
+    """Fresh app with its own in-memory database holding `seed` (else `SEED`), one dict per row
+    keyed by column. Unset credentials and rate limit come from TICKETING_USER,
+    TICKETING_PASSWORD and TICKETING_RATE_LIMIT_EVERY (default 5). `gym=True` mounts
+    `GET /_gym/state` for an RL verifier."""
     username = username or os.environ["TICKETING_USER"]
     password = password or os.environ["TICKETING_PASSWORD"]
     rate_limit_every = rate_limit_every or int(os.environ.get("TICKETING_RATE_LIMIT_EVERY", "5"))
@@ -49,6 +66,10 @@ def create_app(username: str | None = None, password: str | None = None, rate_li
     db = sqlite3.connect(":memory:", check_same_thread=False, isolation_level=None)
     db.row_factory = sqlite3.Row
     db.executescript(SCHEMA)
+    db.executemany(
+        f"INSERT INTO tickets ({', '.join(COLUMNS)}) VALUES ({', '.join(':' + c for c in COLUMNS)})",
+        SEED if seed is None else seed,
+    )
     lock = threading.Lock()
     count = 0
     basic = HTTPBasic()
@@ -82,5 +103,12 @@ def create_app(username: str | None = None, password: str | None = None, rate_li
         except sqlite3.Error as exc:
             raise HTTPException(400, f"SQL error: {exc}")
         return {"rows": rows}
+
+    if gym:
+
+        @app.get("/_gym/state")
+        def gym_state():
+            with lock:
+                return {"tickets": [dict(row) for row in db.execute("SELECT * FROM tickets ORDER BY ticket_no")]}
 
     return app
