@@ -33,7 +33,8 @@ mocks = ["fastapi>=0.141", "uvicorn>=0.54"]
 dev = ["pytest>=8", "heptapod[mocks]"]
 
 [tool.setuptools.packages.find]
-include = ["core*", "adapters*", "agent*"]
+# mocks ship too, so harnesses such as an RL environment can import create_app (FR9).
+include = ["core*", "adapters*", "agent*", "mocks*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

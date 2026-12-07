@@ -380,6 +380,8 @@ from mocks.crm_service.app import create_app
 app = create_app("test-key", seed=[{"id": "C-1", "name": "Sam Okafor", "email": None, "phone": None, "open_ticket_ids": []}], gym=True)
 ```
 
+The mocks are part of the installed package; `pip install "heptapod[mocks]"` brings in their dependencies.
+
 Token expiry and pagination are handled by the auth layer and the CRM adapter, so an agent never sees them, whatever these arguments are set to.
 
 ### Repository layout
