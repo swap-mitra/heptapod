@@ -66,7 +66,7 @@ flowchart LR
 | Auth Layer | `core/auth.py` | Turns an adapter's declared auth scheme into request headers. Caches and refreshes OAuth2 tokens. |
 | Adapters | `adapters/` | One file per backend. Each translates a generic tool call into that backend's real request. |
 | Agent | `agent/` | A plain tool-calling loop for Anthropic or OpenRouter models, plus the command-line entry point. |
-| Mock backends | `mocks/` | Three standalone services with synthetic data and realistic quirks, run with Docker Compose. |
+| Mock backends | `mocks/` | Four standalone services with synthetic data and realistic quirks, run with Docker Compose. |
 
 A single tool call flows like this:
 
@@ -92,7 +92,7 @@ source .venv/bin/activate          # Windows: .venv\Scripts\activate
 pip install -e ".[dev]"
 
 cp .env.example .env               # then add your LLM key to .env
-docker compose up -d --wait        # start the three mock backends
+docker compose up -d --wait        # start the mock backends
 python -m agent "Customer Ada Lindqvist called. Find her open support ticket, check inventory stock for the part it references, and update her email in the CRM to ada.l@lindqvist-marine.example."
 ```
 
@@ -114,8 +114,10 @@ The command-line agent reads a `.env` file in the working directory (see `.env.e
 | `CRM_API_KEY` | CRM adapter and mock | API key for the CRM. |
 | `TICKETING_USER`, `TICKETING_PASSWORD` | Ticketing adapter and mock | Basic auth login for the ticketing system. |
 | `INVENTORY_CLIENT_ID`, `INVENTORY_CLIENT_SECRET` | Inventory adapter and mock | OAuth2 client credentials for the inventory system. |
+| `BILLING_CLIENT_ID`, `BILLING_CLIENT_SECRET` | Billing adapter and mock | OAuth2 client credentials for the billing system. |
 | `TICKETING_RATE_LIMIT_EVERY` | Ticketing mock | Rate limit every Nth query with HTTP 429. Default `5`. |
 | `INVENTORY_TOKEN_TTL` | Inventory mock | Lifetime of issued OAuth2 tokens, in seconds. Default `60`. |
+| `BILLING_TOKEN_TTL` | Billing mock | Lifetime of issued OAuth2 tokens, in seconds. Default `300`. |
 
 The backend credentials in `.env.example` and `docker-compose.yml` are throwaway values for the local mocks only.
 
@@ -168,7 +170,7 @@ Writes persist until the mocks restart. Reset them with `docker compose restart`
 
 ## Included backends
 
-Three mock systems from unrelated domains, each with a different protocol, auth scheme, and real-world quirk. All data is synthetic.
+Four mock systems from unrelated domains, each with its own protocol or auth scheme and a real-world quirk. All data is synthetic. Billing was added after 0.1.0 to prove a new backend needs no changes elsewhere.
 
 ### CRM (REST, API key)
 
@@ -216,6 +218,23 @@ Parts, stock levels, and warehouse locations behind a SOAP 1.1 service. Served o
 | `get_part` | `partNumber` | One part plus `totalOnHand` across warehouses. |
 | `get_stock` | `partNumber` | `partNumber` plus `locations`, each with `warehouseCode`, `binLocation`, `quantityOnHand`. |
 | `adjust_stock` | `partNumber`, `warehouseCode`, `delta` | `partNumber` plus the updated location. Stock cannot go below zero. |
+
+### Billing (REST, OAuth2 client credentials)
+
+Invoices and credit notes behind a REST API. Served on port `8004`.
+
+- **Auth:** OAuth2 client credentials from `BILLING_CLIENT_ID` and `BILLING_CLIENT_SECRET`, exchanged at the service's own `/oauth/token` endpoint.
+- **Quirks:** amounts are integers in minor units (`total_minor`, `amount_minor`; $12.50 is `1250`) with a `currency`. Every write needs an `idempotency_key`, chosen by the caller and sent as the `Idempotency-Key` header: repeating a write with the same key and input returns the first result without doing it twice (failures included), and the same key with different input fails with HTTP 409. The adapter never makes up a key, because only a caller that reuses its key can retry safely.
+
+| Operation | Arguments | Returns |
+| --- | --- | --- |
+| `list_invoices` | optional `account_id` | Every invoice, or one account's. |
+| `get_invoice` | `invoice_id` | One invoice. |
+| `list_credit_notes` | optional `invoice_id` | Every credit note, or one invoice's. |
+| `create_credit_note` | `invoice_id`, `amount_minor`, `reason`, `idempotency_key` | The new credit note. Only on an `open` invoice, for at most its `amount_due_minor`. |
+| `void_invoice` | `invoice_id`, `idempotency_key` | The voided invoice. Only an `open` invoice with no credit notes. |
+
+An invoice is `{invoice_id, account_id, currency, status, lines, total_minor, credited_minor, amount_due_minor}`. `status` is `open`, `paid`, or `void`; `account_id` is a CRM customer id; each line is `{sku, description, quantity, unit_price_minor}`, where `sku` is an inventory part number. A credit note is `{credit_note_id, invoice_id, amount_minor, reason}`.
 
 ## Using Heptapod as a library
 
@@ -282,17 +301,17 @@ Every call logs one line from `core.registry` with the system, operation, latenc
 
 ## Adding a backend
 
-A new backend is one adapter class, one `adapters.toml` table, and one test file. The registry, auth layer, agent, and existing adapters do not change.
+A new backend is one adapter class, one `adapters.toml` table, and one test file. The registry, auth layer, agent, and existing adapters do not change. Billing was added this way after 0.1.0 (see [Project status](#project-status)).
 
 **1. Write the adapter** in `adapters/<name>.py`. Its module docstring is its documentation: state the auth scheme, the secrets it reads, and each operation.
 
 ```python
-"""Billing adapter (REST + JSON).
+"""Shipping adapter (REST + JSON).
 
-Auth: API key in the `X-Billing-Key` header. Secret: env var `BILLING_API_KEY`.
+Auth: API key in the `X-Shipping-Key` header. Secret: env var `SHIPPING_API_KEY`.
 
 Operations:
-- `get_invoice(invoice_id)`: one invoice.
+- `get_shipment(shipment_id)`: one shipment.
 """
 
 from typing import Any
@@ -301,14 +320,14 @@ from core.adapter import AdapterResult
 from core.auth import Credentials
 
 
-class BillingAdapter:
-    name = "billing"
-    description = "Billing system: invoices and payment status."
+class ShippingAdapter:
+    name = "shipping"
+    description = "Shipping system: shipments and delivery status."
     input_schema = {
         "type": "object",
         "properties": {
-            "operation": {"type": "string", "enum": ["get_invoice"]},
-            "invoice_id": {"type": "string"},
+            "operation": {"type": "string", "enum": ["get_shipment"]},
+            "shipment_id": {"type": "string"},
         },
         "required": ["operation"],
         "additionalProperties": False,
@@ -316,7 +335,7 @@ class BillingAdapter:
 
     def __init__(self, base_url: str):
         self.base_url = base_url.rstrip("/")
-        self.auth_config = {"type": "api_key", "header": "X-Billing-Key", "secret_ref": "BILLING_API_KEY"}
+        self.auth_config = {"type": "api_key", "header": "X-Shipping-Key", "secret_ref": "SHIPPING_API_KEY"}
 
     def execute(self, input: dict[str, Any], credentials: Credentials) -> AdapterResult:
         # Validate arguments, call the backend with `credentials` merged into the request
@@ -335,12 +354,12 @@ Conventions the existing adapters follow:
 **2. Register it** in `adapters.toml`:
 
 ```toml
-[billing]
-class = "adapters.billing:BillingAdapter"
-base_url = "http://localhost:8004"
+[shipping]
+class = "adapters.shipping:ShippingAdapter"
+base_url = "http://localhost:8005"
 ```
 
-**3. Test it** in `tests/test_billing.py` against its mock. The test suite fails if any adapter lacks its own test file.
+**3. Test it** in `tests/test_shipping.py` against its mock. The test suite fails if any adapter lacks its own test file.
 
 ## Development
 
@@ -357,11 +376,11 @@ docker compose up -d --wait
 pytest tests/integration
 ```
 
-The integration test runs the full demo task against the three Docker mocks, with a scripted model in place of the LLM. It checks that the data links up across systems, that the CRM record changed, and that the log has one line per tool call.
+The integration test runs the full demo task against the Docker mocks, with a scripted model in place of the LLM. It checks that the data links up across systems, that the CRM record changed, and that the log has one line per tool call.
 
 ### Continuous integration
 
-GitHub Actions runs on every push and pull request: it installs the package on Python 3.12, starts the three mocks with `docker compose up --wait`, and runs the full test suite, including the integration test.
+GitHub Actions runs on every push and pull request: it installs the package on Python 3.12, starts the four mocks with `docker compose up --wait`, and runs the full test suite, including the integration test.
 
 ### Mock hooks for test and RL harnesses
 
@@ -369,10 +388,10 @@ Each mock's `create_app` takes optional arguments for harnesses that need a fres
 
 | Argument | Mocks | Effect |
 | --- | --- | --- |
-| `seed` | all three | Replaces the built-in data. Same shape as the module's `SEED`: a list of customers, a list of ticket rows keyed by column, or a dict of parts by part number. |
-| `gym=True` | all three | Adds `GET /_gym/state`, which returns the mock's full state as JSON without credentials (and, on ticketing, without counting toward the rate limit). Never enable it on a mock reachable by anyone else. |
+| `seed` | all four | Replaces the built-in data. Same shape as the module's `SEED`: a list of customers, a list of ticket rows keyed by column, a dict of parts by part number, or `{"invoices": [...], "credit_notes": [...]}` for billing (invoices without their computed totals). |
+| `gym=True` | all four | Adds `GET /_gym/state`, which returns the mock's full state as JSON without credentials (and, on ticketing, without counting toward the rate limit). Never enable it on a mock reachable by anyone else. |
 | `rate_limit_every` | ticketing | Same as `TICKETING_RATE_LIMIT_EVERY`. |
-| `token_ttl` | inventory | Same as `INVENTORY_TOKEN_TTL`. |
+| `token_ttl` | inventory, billing | Same as `INVENTORY_TOKEN_TTL` or `BILLING_TOKEN_TTL`. |
 
 ```python
 from mocks.crm_service.app import create_app
@@ -388,7 +407,7 @@ Token expiry and pagination are handled by the auth layer and the CRM adapter, s
 
 ```
 core/              adapter contract, tool registry, auth layer
-adapters/          one adapter per backend (crm.py, ticketing.py, inventory.py)
+adapters/          one adapter per backend (crm.py, ticketing.py, inventory.py, billing.py)
 agent/             tool-calling loops, OpenRouter client, command-line entry point
 mocks/             mock backends, one package each, plus a shared Dockerfile
 tests/             unit tests for every module, adapter, and mock
@@ -406,12 +425,12 @@ docker-compose.yml mock backends for local runs and CI
 | `AuthError: ... was rejected: HTTP 401` | `INVENTORY_CLIENT_ID` or `INVENTORY_CLIENT_SECRET` does not match the mock's values in `docker-compose.yml`. |
 | `HEPTAPOD_PROVIDER=openrouter needs OPENROUTER_API_KEY` | Add your OpenRouter key to `.env`. |
 | `OpenRouter returned HTTP 429` | The free model is rate limited. Wait and retry, or pin a different model with `HEPTAPOD_MODEL`. |
-| `docker compose up` fails with a port already in use | Another process holds port 8001, 8002, or 8003. Stop it, or change the host ports in `docker-compose.yml` and `adapters.toml`. |
+| `docker compose up` fails with a port already in use | Another process holds port 8001, 8002, 8003, or 8004. Stop it, or change the host ports in `docker-compose.yml` and `adapters.toml`. |
 | Unexpected data from an earlier run | The mocks keep writes in memory. Reset them with `docker compose restart`. |
 
 ## Project status
 
-Version 0.1.0, the first release. All three backends, all three auth schemes, both LLM providers, and the full cross-system demo task work end to end, and an integration test runs the full demo task in CI with a scripted model. A 52-second demo video is on the [landing page](https://swap-mitra.github.io/heptapod/#demo). Since 0.1.0 (unreleased): seed and state hooks on the mocks and a `retry_attempts` setting on the ticketing adapter, for test and RL harnesses. Next: proving extensibility by adding a fourth backend in an unrelated domain, timed, with nothing in `core/`, `agent/`, or the existing adapters changed.
+Version 0.1.0, the first release. All three backends, all three auth schemes, both LLM providers, and the full cross-system demo task work end to end, and an integration test runs the full demo task in CI with a scripted model. A 52-second demo video is on the [landing page](https://swap-mitra.github.io/heptapod/#demo). Since 0.1.0 (unreleased): seed and state hooks on the mocks and a `retry_attempts` setting on the ticketing adapter, for test and RL harnesses. Also unreleased: a fourth backend, billing, added as the extensibility test: one adapter (127 lines, under the 150-line target), one mock, one `adapters.toml` table, one test file, plus its compose service and `.env.example` entries, with nothing in `core/`, `agent/`, or the existing adapters changed. It was written by an AI coding agent (Claude Code) in 4 minutes once the design was settled, so the time says nothing about the 4-hour target for a person; the line count and the untouched core are the result.
 
 ## About the name
 

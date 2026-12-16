@@ -12,3 +12,7 @@ base_url = "http://localhost:8002"
 [inventory]
 class = "adapters.inventory:InventoryAdapter"
 base_url = "http://localhost:8003"
+
+[billing]
+class = "adapters.billing:BillingAdapter"
+base_url = "http://localhost:8004"
