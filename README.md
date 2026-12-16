@@ -234,7 +234,7 @@ Invoices and credit notes behind a REST API. Served on port `8004`.
 | `create_credit_note` | `invoice_id`, `amount_minor`, `reason`, `idempotency_key` | The new credit note. Only on an `open` invoice, for at most its `amount_due_minor`. |
 | `void_invoice` | `invoice_id`, `idempotency_key` | The voided invoice. Only an `open` invoice with no credit notes. |
 
-An invoice is `{invoice_id, account_id, currency, status, lines, total_minor, credited_minor, amount_due_minor}`. `status` is `open`, `paid`, or `void`; `account_id` is a CRM customer id; each line is `{sku, description, quantity, unit_price_minor}`, where `sku` is an inventory part number. A credit note is `{credit_note_id, invoice_id, amount_minor, reason}`.
+An invoice is `{invoice_id, account_id, currency, status, lines, total_minor, credited_minor, amount_due_minor}`. `status` is `open`, `paid`, or `void`, and only an `open` invoice has an amount due; `account_id` is a CRM customer id; each line is `{sku, description, quantity, unit_price_minor}`, where `sku` is an inventory part number. A credit note is `{credit_note_id, invoice_id, amount_minor, reason}`.
 
 ## Using Heptapod as a library
 

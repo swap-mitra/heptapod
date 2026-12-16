@@ -50,6 +50,12 @@ def test_get_invoice_totals_are_minor_units(billing):
     assert {line["sku"] for line in invoice["lines"]} == {"CB-075", "FL-120"}
 
 
+@pytest.mark.parametrize("invoice_id", ["INV-2003", "INV-2005"])  # paid; void
+def test_a_closed_invoice_owes_nothing(billing, invoice_id):
+    invoice = call(billing(), operation="get_invoice", invoice_id=invoice_id).data
+    assert invoice["total_minor"] > 0 and invoice["amount_due_minor"] == 0
+
+
 def test_credit_note_reduces_the_amount_due(billing):
     adapter = billing()
     result = credit(adapter)

@@ -16,7 +16,7 @@ An invoice is `{invoice_id, account_id, currency, status, lines, total_minor, cr
 amount_due_minor}`; `account_id` is the CRM customer id, `status` is open, paid or void, and
 each line is `{sku, description, quantity, unit_price_minor}`, where `sku` is what inventory
 calls `partNumber`. A credit note is `{credit_note_id, invoice_id, amount_minor, reason}`.
-Amounts are integers in minor units: $12.50 is 1250.
+Amounts are integers in minor units: $12.50 is 1250. Only an open invoice has an amount due.
 
 Writes need an `idempotency_key`, chosen by the caller and sent as the `Idempotency-Key`
 header. Retrying a write with the same key and input returns the first result without a second

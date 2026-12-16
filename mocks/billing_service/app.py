@@ -5,7 +5,7 @@ quirk: every write needs an `Idempotency-Key` header, and amounts are integers i
 
 An invoice's `account_id` is the CRM customer id; each line's `sku` is what inventory calls
 `partNumber`. Totals (`total_minor`, `credited_minor`, `amount_due_minor`) are computed from
-the lines and credit notes, never stored.
+the lines and credit notes, never stored; a paid or void invoice owes nothing.
 
 Idempotency: a POST without the header is 400. The first request under a key is stored with
 its response, failures included; a repeat with the same request replays that response with no
@@ -86,7 +86,8 @@ def create_app(
     def view(invoice: dict) -> dict:
         total = sum(line["quantity"] * line["unit_price_minor"] for line in invoice["lines"])
         credited = sum(n["amount_minor"] for n in notes if n["invoice_id"] == invoice["invoice_id"])
-        return {**invoice, "total_minor": total, "credited_minor": credited, "amount_due_minor": total - credited}
+        due = total - credited if invoice["status"] == "open" else 0
+        return {**invoice, "total_minor": total, "credited_minor": credited, "amount_due_minor": due}
 
     def once(key: str | None, request: str, status: int, write) -> JSONResponse:
         if not key:
